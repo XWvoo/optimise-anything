@@ -1,0 +1,17 @@
+# Run from this folder after `python3 gen_data.py`.
+paths = ["work"]
+extensions = ["py"]
+runs = 3
+
+[[check]]
+name = "full report"
+run = "python3 work/report.py orders.csv"
+
+[[check]]
+name = "usage error"
+run = "python3 work/report.py"
+compare = "all"   # message on stderr and exit code 2 must not change
+
+[[check]]
+name = "empty file"
+run = "printf 'order_id,customer,month,amount_cents\n' > empty.csv && python3 work/report.py empty.csv"

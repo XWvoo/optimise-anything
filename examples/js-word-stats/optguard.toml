@@ -1,0 +1,17 @@
+# Run from this folder after `node gen_data.js`.
+paths = ["work"]
+extensions = ["js"]
+runs = 3
+
+[[check]]
+name = "word stats"
+run = "node work/wordstats.js text.txt"
+
+[[check]]
+name = "usage error"
+run = "node work/wordstats.js"
+compare = "all"
+
+[[check]]
+name = "empty and odd input"
+run = "printf '' > e.txt && node work/wordstats.js e.txt && printf '123 ... ÉCOLE école Straße x' > odd.txt && node work/wordstats.js odd.txt"
