@@ -1,0 +1,36 @@
+[package]
+name = "optguard"
+version = "0.1.0"
+description = "Prove an optimisation didn't change behaviour: record what your code does, optimise, verify it still does exactly that"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+repository = "https://github.com/XWvoo/optimise-anything"
+keywords = ["optimization", "refactoring", "testing", "ai", "cli"]
+categories = ["command-line-utilities", "development-tools::testing"]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+
+[dev-dependencies]
+assert_cmd = "2"
+predicates = "3"
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
