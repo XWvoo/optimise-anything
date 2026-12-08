@@ -114,11 +114,12 @@ compare = "all"          # stdout + stderr + exit code must all match
 - **Compare modes:** `output` (stdout + exit code, default), `all` (+ stderr), `exit`.
 - **Catches flaky checks:** if a command gives different results on repeated runs during `baseline`, optguard refuses and tells you to add `ignore` patterns. A baseline you can't trust is worse than none.
 - **Shows the first differing line,** with expected vs actual.
-- **Timeouts** per check (`timeout_secs`, default 300).
+- **Timeouts** per check (`timeout_secs`, default 300) that stop the command *and everything it started*, so a stray background process can never hang optguard.
+- **Flags checks that already fail** when recording the baseline, because you can't prove you didn't break something that was already broken.
 - **`--json`** output for CI and agents.
 - Language-agnostic: anything you can run from a shell works.
 
-Built in Rust: one small binary, no runtime. 25 tests (unit and end-to-end), clippy-clean, CI on Linux, macOS and Windows.
+Built in Rust: one small binary, no runtime. 29 tests (unit and end-to-end), clippy-clean, CI on Linux, macOS and Windows. Prebuilt binaries are attached to each [release](https://github.com/XWvoo/optimise-anything/releases).
 
 ## Repository layout
 
