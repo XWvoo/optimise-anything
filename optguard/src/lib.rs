@@ -17,7 +17,6 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use config::{Compare, Config};
-use diff::Difference;
 use run::Measured;
 use size::CodeSize;
 
@@ -206,7 +205,7 @@ pub fn verify(
                         ) {
                             None => Verdict::Same,
                             Some(d) => Verdict::Changed {
-                                difference: describe(&d),
+                                difference: d.to_string(),
                             },
                         };
                         (verdict, Some(now.median_ms))
@@ -236,8 +235,4 @@ pub fn verify(
         size_before: baseline.size,
         size_after,
     })
-}
-
-fn describe(d: &Difference) -> String {
-    d.to_string()
 }

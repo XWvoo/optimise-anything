@@ -153,3 +153,60 @@ fn timeout_is_reported() {
         .code(2)
         .stderr(contains("timed out"));
 }
+
+#[test]
+fn background_process_holding_output_cannot_hang_optguard() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("optguard.toml"),
+        "runs = 1\n[[check]]\nname = 'bg'\nrun = '(sleep 30 &) ; echo hi'\ntimeout_secs = 1\n",
+    )
+    .expect("write");
+    let start = std::time::Instant::now();
+    optguard(dir.path())
+        .arg("baseline")
+        .timeout(std::time::Duration::from_secs(10))
+        .assert()
+        .code(2)
+        .stderr(contains("kept its output open"));
+    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[test]
+fn timeout_stops_child_processes_too() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let marker = dir.path().join("still-running");
+    std::fs::write(
+        dir.path().join("optguard.toml"),
+        format!(
+            "runs = 1\n[[check]]\nname = 'tree'\nrun = 'sh -c \"sleep 2; touch {}\" & wait'\ntimeout_secs = 1\n",
+            marker.display()
+        ),
+    )
+    .expect("write");
+    optguard(dir.path())
+        .arg("baseline")
+        .assert()
+        .code(2)
+        .stderr(contains("timed out"));
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert!(
+        !marker.exists(),
+        "the grandchild process should have been killed"
+    );
+}
+
+#[test]
+fn baseline_flags_checks_that_already_fail() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("optguard.toml"),
+        "runs = 1\n[[check]]\nname = 'tests'\nrun = 'exit 1'\ncompare = 'exit'\n",
+    )
+    .expect("write");
+    optguard(dir.path())
+        .arg("baseline")
+        .assert()
+        .success()
+        .stderr(contains("1 check exited non-zero"));
+}

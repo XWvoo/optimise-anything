@@ -119,18 +119,32 @@ fn run(cli: Cli) -> Result<bool> {
         Cmd::Baseline { runs } => {
             let cfg = load(&cli.config, runs)?;
             eprintln!(
-                "recording baseline ({} checks, {} runs each)\n",
-                cfg.checks.len(),
-                cfg.runs
+                "recording baseline ({}, {} each)\n",
+                plural(cfg.checks.len(), "check"),
+                plural(cfg.runs as usize, "run")
             );
+            let mut failing = 0;
             let baseline = Baseline::record(&cfg, &root, |name, m| {
+                let code = m.outcome.exit_code;
+                let exit = if code == 0 {
+                    "exit 0".to_owned()
+                } else {
+                    failing += 1;
+                    style.paint("33", &format!("exit {code}"))
+                };
                 eprintln!(
-                    "  {} {name:<24} exit {}  {}",
+                    "  {} {name:<24} {exit}  {}",
                     style.paint("32", "●"),
-                    m.outcome.exit_code,
                     fmt_ms(m.median_ms)
                 );
             })?;
+            if failing > 0 {
+                eprintln!(
+                    "\n  {} {} exited non-zero. That is now the expected behaviour; if a test suite is already failing, fix it before optimising.",
+                    style.paint("33", "note:"),
+                    plural(failing, "check")
+                );
+            }
             baseline.save(&root)?;
             eprintln!("\n  code   {}", fmt_size(&baseline.size));
             eprintln!("\nbaseline saved. Optimise, then run `optguard verify`.");
@@ -140,7 +154,10 @@ fn run(cli: Cli) -> Result<bool> {
             let cfg = load(&cli.config, runs)?;
             let baseline = Baseline::load(&root)?;
             if !json {
-                eprintln!("verifying {} checks against baseline\n", cfg.checks.len());
+                eprintln!(
+                    "verifying {} against baseline\n",
+                    plural(cfg.checks.len(), "check")
+                );
             }
             let result = optguard::verify(&cfg, &root, &baseline, |c| {
                 if !json {
@@ -227,6 +244,10 @@ fn print_check(style: &Style, c: &CheckResult) {
             style.paint("33", "note: command changed since baseline")
         );
     }
+}
+
+fn plural(n: usize, word: &str) -> String {
+    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
 fn fmt_ms(ms: f64) -> String {
