@@ -71,9 +71,16 @@ fn collect(path: &Path, exts: &[String], out: &mut Vec<PathBuf>) -> Result<()> {
         for entry in
             std::fs::read_dir(path).with_context(|| format!("reading {}", path.display()))?
         {
-            let p = entry?.path();
+            let entry = entry?;
+            let p = entry.path();
             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-            if name.starts_with('.') || (p.is_dir() && SKIP_DIRS.contains(&name)) {
+            // `file_type` doesn't follow symlinks: never descend into a linked
+            // folder, which could loop forever or count files twice.
+            let kind = entry.file_type()?;
+            if name.starts_with('.')
+                || (kind.is_dir() && SKIP_DIRS.contains(&name))
+                || (kind.is_symlink() && p.is_dir())
+            {
                 continue;
             }
             collect(&p, exts, out)?;
@@ -127,6 +134,19 @@ mod tests {
         std::fs::write(root.join("src/node_modules/c.py"), "skipped = 1\n")?;
         let s = measure(root, &["src".into()], &["py".into()])?;
         assert_eq!((s.files, s.code_lines), (1, 2));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn does_not_follow_symlinked_folders() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        std::fs::create_dir(root.join("src"))?;
+        std::fs::write(root.join("src/a.py"), "a = 1\n")?;
+        std::os::unix::fs::symlink(root, root.join("src/loop"))?; // points back up
+        let s = measure(root, &["src".into()], &[])?;
+        assert_eq!(s.files, 1);
         Ok(())
     }
 }
