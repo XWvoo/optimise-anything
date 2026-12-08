@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  optguard:
+    name: optguard (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        working-directory: optguard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: optguard
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets
+      - run: cargo test
+
+  demos:
+    name: Prove the examples
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: optguard
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: cargo install --path optguard --locked
+      - name: Optimised Python is identical
+        run: examples/demo.sh python-sales-report
+      - name: Optimised JavaScript is identical
+        run: examples/demo.sh js-word-stats
+      - name: A broken "optimisation" is caught
+        run: |
+          if examples/demo.sh js-word-stats broken; then
+            echo "optguard should have rejected the broken version" && exit 1
+          fi
+
+  skill:
+    name: Skill installs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh install.sh --dir "$RUNNER_TEMP/skills"
+      - run: test -f "$RUNNER_TEMP/skills/optimise-anything/SKILL.md"
