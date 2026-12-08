@@ -2,11 +2,13 @@
 
 use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use wait_timeout::ChildExt;
 
 use crate::config::Check;
 
@@ -30,31 +32,70 @@ pub struct Measured {
     pub median_ms: f64,
 }
 
+/// Build the shell command. On Unix it runs in its own process group so a
+/// timeout can stop everything it started, not just the shell.
 fn shell(cmd: &str) -> Command {
-    if cfg!(windows) {
+    #[cfg(windows)]
+    {
         let mut c = Command::new("cmd");
         c.args(["/C", cmd]);
         c
-    } else {
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::process::CommandExt;
         let mut c = Command::new("sh");
-        c.args(["-c", cmd]);
+        c.args(["-c", cmd]).process_group(0);
         c
     }
 }
 
-fn read_all(mut r: impl Read) -> String {
-    let mut buf = Vec::new();
-    // A read error mid-stream just truncates the capture; the exit code still counts.
-    let _ = r.read_to_end(&mut buf);
-    String::from_utf8_lossy(&buf).replace("\r\n", "\n")
+/// Stop the command and every process it started.
+fn kill_tree(child: &mut Child) {
+    let pid = child.id().to_string();
+    // Best effort: the processes may already be gone.
+    #[cfg(windows)]
+    let _ = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &pid])
+        .output();
+    #[cfg(not(windows))]
+    let _ = Command::new("kill")
+        .args(["-KILL", "--", &format!("-{pid}")])
+        .output();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Read a pipe to the end on a background thread, sending the result back.
+fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    match pipe {
+        Some(mut pipe) => {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                // A read error just truncates the capture; the exit code still counts.
+                let _ = pipe.read_to_end(&mut buf);
+                let _ = tx.send(String::from_utf8_lossy(&buf).replace("\r\n", "\n"));
+            });
+        }
+        None => {
+            let _ = tx.send(String::new());
+        }
+    }
+    rx
 }
 
 /// Run a check once in `dir`.
 ///
+/// The timeout covers the whole run, including waiting for the output pipes
+/// to close, so a background process that keeps them open can't hang optguard.
+///
 /// # Errors
 ///
-/// Fails if the shell can't start or the command exceeds its timeout.
+/// Fails if the shell can't start, or if the command (or anything it started)
+/// is still running when the timeout expires.
 pub fn run_once(check: &Check, dir: &Path) -> Result<(Outcome, Duration)> {
+    let limit = Duration::from_secs(check.timeout_secs);
     let start = Instant::now();
     let mut child = shell(&check.run)
         .current_dir(dir)
@@ -65,40 +106,32 @@ pub fn run_once(check: &Check, dir: &Path) -> Result<(Outcome, Duration)> {
         .with_context(|| format!("starting `{}`", check.run))?;
 
     // Drain pipes on threads so a chatty command can't deadlock on a full pipe.
-    let out = child
-        .stdout
-        .take()
-        .map(|s| std::thread::spawn(move || read_all(s)));
-    let err = child
-        .stderr
-        .take()
-        .map(|s| std::thread::spawn(move || read_all(s)));
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
 
-    let limit = Duration::from_secs(check.timeout_secs);
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if start.elapsed() > limit {
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!("`{}` timed out after {}s", check.name, check.timeout_secs);
-        }
-        std::thread::sleep(Duration::from_millis(5));
+    let Some(status) = child.wait_timeout(limit)? else {
+        kill_tree(&mut child);
+        bail!("`{}` timed out after {}s", check.name, check.timeout_secs);
     };
     let elapsed = start.elapsed();
 
-    let join = |h: Option<std::thread::JoinHandle<String>>| {
-        h.map(|h| h.join().unwrap_or_default()).unwrap_or_default()
+    let mut collect = |rx: mpsc::Receiver<String>| -> Result<String> {
+        let left = limit.saturating_sub(start.elapsed());
+        rx.recv_timeout(left).or_else(|_| {
+            kill_tree(&mut child);
+            bail!(
+                "`{}` exited, but a process it started in the background kept its output open past the {}s timeout",
+                check.name,
+                check.timeout_secs
+            )
+        })
     };
-    Ok((
-        Outcome {
-            exit_code: status.code().unwrap_or(-1),
-            stdout: join(out),
-            stderr: join(err),
-        },
-        elapsed,
-    ))
+    let outcome = Outcome {
+        exit_code: status.code().unwrap_or(-1),
+        stdout: collect(stdout)?,
+        stderr: collect(stderr)?,
+    };
+    Ok((outcome, elapsed))
 }
 
 /// Run a check `runs` times, returning the first outcome and the median time.
@@ -109,29 +142,23 @@ pub fn run_once(check: &Check, dir: &Path) -> Result<(Outcome, Duration)> {
 /// (the command is non-deterministic and needs `ignore` patterns).
 pub fn measure(check: &Check, dir: &Path, runs: u32) -> Result<Measured> {
     let patterns = check.ignore_patterns()?;
-    let mut times = Vec::with_capacity(runs as usize);
-    let mut first: Option<Outcome> = None;
+    let (first, elapsed) = run_once(check, dir)?;
+    let mut times = vec![elapsed.as_secs_f64() * 1000.0];
 
-    for _ in 0..runs.max(1) {
+    for _ in 1..runs {
         let (outcome, elapsed) = run_once(check, dir)?;
-        times.push(elapsed.as_secs_f64() * 1000.0);
-        match &first {
-            None => first = Some(outcome),
-            Some(f) => {
-                if crate::diff::compare(check.compare, &patterns, f, &outcome).is_some() {
-                    bail!(
-                        "`{}` gives different results on repeated runs; add `ignore` patterns for the parts that change (timings, dates, random ids)",
-                        check.name
-                    );
-                }
-            }
+        if crate::diff::compare(check.compare, &patterns, &first, &outcome).is_some() {
+            bail!(
+                "`{}` gives different results on repeated runs; add `ignore` patterns for the parts that change (timings, dates, random ids)",
+                check.name
+            );
         }
+        times.push(elapsed.as_secs_f64() * 1000.0);
     }
 
     times.sort_by(f64::total_cmp);
-    let median_ms = times[times.len() / 2];
     Ok(Measured {
-        outcome: first.unwrap_or_else(|| unreachable!("runs >= 1")),
-        median_ms,
+        outcome: first,
+        median_ms: times[times.len() / 2],
     })
 }

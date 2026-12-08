@@ -297,6 +297,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml",
+ "wait-timeout",
 ]
 
 [[package]]
