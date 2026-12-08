@@ -1,0 +1,8 @@
+target/
+.optguard/
+examples/*/work/
+examples/*/orders.csv
+examples/*/text.txt
+examples/*/*.csv
+examples/*/*.txt
+.DS_Store
